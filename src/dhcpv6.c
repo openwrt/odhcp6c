@@ -1078,7 +1078,10 @@ static void dhcpv6_send(enum dhcpv6_msg req_msg_type, uint8_t trid[3], uint32_t 
 static int64_t dhcpv6_rand_delay(int64_t time)
 {
 	int random;
-	odhcp6c_random(&random, sizeof(random));
+
+	// Fall back to a positive value, SOLICIT retries until the delay is > 0
+	if (odhcp6c_random(&random, sizeof(random)) < 0)
+		random = config_dhcp->rand_factor;
 
 	return (time * ((int64_t)random % (config_dhcp->rand_factor*10LL))) / 10000LL;
 }
@@ -2291,8 +2294,13 @@ int dhcpv6_send_request(enum dhcpv6_msg req_msg_type)
 			retx->name, retx->timeout, retx->max_rc);
 
 		// Generate transaction ID
-		if (req_msg_type != DHCPV6_MSG_UNKNOWN) {
-			odhcp6c_random(retx->tr_id, sizeof(retx->tr_id));
+		if (req_msg_type != DHCPV6_MSG_UNKNOWN &&
+		    odhcp6c_random(retx->tr_id, sizeof(retx->tr_id)) < 0) {
+			error("Failed to generate transaction ID (%s)", strerror(errno));
+			// Start over in a second
+			retx->is_retransmit = false;
+			dhcpv6_set_state_timeout(1000);
+			return -1;
 		}
 
 		// Record start time
