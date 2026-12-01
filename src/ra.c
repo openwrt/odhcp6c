@@ -659,7 +659,8 @@ bool ra_process(void)
 						|| entry->valid < entry->preferred)
 					continue;
 
-				if ((pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK) && !ptp_link)
+				if ((pinfo->nd_opt_pi_flags_reserved & ND_OPT_PI_FLAG_ONLINK) &&
+						!ptp_link && !(ra_options & RA_IGNORE_ONLINK))
 					changed |= odhcp6c_update_entry(STATE_RA_ROUTE, entry,
 									ra_holdoff_interval);
 
