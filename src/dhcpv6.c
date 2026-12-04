@@ -884,7 +884,7 @@ static void dhcpv6_send(enum dhcpv6_msg req_msg_type, uint8_t trid[3], uint32_t 
 		.t2 = 0,
 	};
 
-	struct dhcpv6_ia_addr ia_na_array[ia_na_entry_cnt];
+	struct dhcpv6_ia_addr ia_na_array[ia_na_entry_cnt ? ia_na_entry_cnt : 1];
 	for (size_t i = 0; i < ia_na_entry_cnt; ++i) {
 		ia_na_array[i].type = htons(DHCPV6_OPT_IA_ADDR);
 		ia_na_array[i].len = htons(sizeof(ia_na_array[i]) - DHCPV6_OPT_HDR_SIZE_U);
@@ -900,7 +900,7 @@ static void dhcpv6_send(enum dhcpv6_msg req_msg_type, uint8_t trid[3], uint32_t 
 	}
 
 	ia_na = ia_na_array;
-	ia_na_len = sizeof(ia_na_array);
+	ia_na_len = ia_na_entry_cnt * sizeof(ia_na_array[0]);
 	hdr_ia_na.len = htons(ntohs(hdr_ia_na.len) + ia_na_len);
 
 	// Reconfigure Accept
