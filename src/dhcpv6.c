@@ -2447,3 +2447,51 @@ int dhcpv6_state_processing(enum dhcpv6_msg req_msg_type)
 
 	return ret;
 }
+
+/*
+ * Check that data holds well-formed DHCPv6 options filling exactly len
+ * octets. Option code 0 is reserved, so it never starts a valid option.
+ */
+static bool dhcpv6_opts_fill(const uint8_t *data, size_t len)
+{
+	const uint8_t *end = data;
+	uint16_t otype, olen;
+	uint8_t *odata;
+
+	dhcpv6_for_each_option(data, data + len, otype, olen, odata) {
+		if (otype == 0)
+			return false;
+
+		end = odata + olen;
+	}
+
+	return end == data + len;
+}
+
+/*
+ * Return the length in octets of the ipv6-prefix field of an
+ * OPTION_S46_RULE of length olen, i.e. where its S46_RULE-options start.
+ *
+ * RFC 7598 4.1 sizes the field to prefix6-len rounded up to an octet
+ * boundary. If the S46_RULE-options that follow do not parse,
+ * OPTION_S46_PORTPARAMS is lost and default port parameters apply, i.e.
+ * possibly ports that belong to another subscriber: say so.
+ */
+size_t dhcpv6_s46_rule_prefix_len(const struct dhcpv6_s46_rule *rule,
+		size_t olen, bool log)
+{
+	size_t len = rule->prefix6_len / 8 + (rule->prefix6_len % 8 != 0);
+	size_t avail;
+
+	if (olen < sizeof(*rule) + len)
+		return len;
+
+	avail = olen - sizeof(*rule);
+	if (dhcpv6_opts_fill(&rule->ipv6_prefix[len], avail - len))
+		return len;
+
+	if (log)
+		warn("S46 rule: malformed S46_RULE-options, port parameters may be lost");
+
+	return len;
+}
