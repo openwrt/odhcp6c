@@ -2473,13 +2473,17 @@ static bool dhcpv6_opts_fill(const uint8_t *data, size_t len)
  * OPTION_S46_RULE of length olen, i.e. where its S46_RULE-options start.
  *
  * RFC 7598 4.1 sizes the field to prefix6-len rounded up to an octet
- * boundary. If the S46_RULE-options that follow do not parse,
- * OPTION_S46_PORTPARAMS is lost and default port parameters apply, i.e.
- * possibly ports that belong to another subscriber: say so.
+ * boundary. Some servers pad the prefix to 8 octets instead (seen with a
+ * /48 on Bouygues Telecom MAP-T), which hides OPTION_S46_PORTPARAMS and
+ * silently applies default port parameters, i.e. ports that belong to
+ * another subscriber. Accept that layout only when the standard one does
+ * not parse, the padding is zero and the S46_RULE-options then fill the
+ * option exactly.
  */
 size_t dhcpv6_s46_rule_prefix_len(const struct dhcpv6_s46_rule *rule,
 		size_t olen, bool log)
 {
+	const size_t padded = 8;
 	size_t len = rule->prefix6_len / 8 + (rule->prefix6_len % 8 != 0);
 	size_t avail;
 
@@ -2489,6 +2493,22 @@ size_t dhcpv6_s46_rule_prefix_len(const struct dhcpv6_s46_rule *rule,
 	avail = olen - sizeof(*rule);
 	if (dhcpv6_opts_fill(&rule->ipv6_prefix[len], avail - len))
 		return len;
+
+	if (len < padded && avail >= padded) {
+		size_t i = len;
+
+		while (i < padded && rule->ipv6_prefix[i] == 0)
+			i++;
+
+		if (i == padded && dhcpv6_opts_fill(&rule->ipv6_prefix[padded],
+						avail - padded)) {
+			if (log)
+				warn("S46 rule: /%d ipv6-prefix padded to %zu octets "
+						"instead of %zu (RFC 7598 4.1), accepted",
+						rule->prefix6_len, padded, len);
+			return padded;
+		}
+	}
 
 	if (log)
 		warn("S46 rule: malformed S46_RULE-options, port parameters may be lost");
