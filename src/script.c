@@ -358,8 +358,7 @@ static void s46_to_env(enum odhcp6c_state state, const uint8_t *data, size_t len
 			char buf6[INET6_ADDRSTRLEN];
 			struct in6_addr in6 = IN6ADDR_ANY_INIT;
 
-			size_t prefix6len = rule->prefix6_len;
-			prefix6len = (prefix6len % 8 == 0) ? prefix6len / 8 : prefix6len / 8 + 1;
+			size_t prefix6len = dhcpv6_s46_rule_prefix_len(rule, olen, true);
 
 			if (prefix6len > sizeof(in6) ||
 			    olen < sizeof(struct dhcpv6_s46_rule) + prefix6len)
