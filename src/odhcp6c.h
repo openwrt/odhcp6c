@@ -573,6 +573,8 @@ int dhcpv6_get_state_timeout(void);
 void dhcpv6_set_state_timeout(int timeout);
 void dhcpv6_reset_state_timeout(void);
 const char *dhcpv6_state_to_str(enum dhcpv6_state state);
+size_t dhcpv6_s46_rule_prefix_len(const struct dhcpv6_s46_rule *rule,
+		size_t olen, bool log);
 
 int init_rtnetlink(void);
 int set_rtnetlink_addr(int ifindex, const struct in6_addr *addr,
