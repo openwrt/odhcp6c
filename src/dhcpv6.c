@@ -1416,9 +1416,38 @@ static int dhcpv6_commit_advert(void)
 	return dhcpv6_promote_server_cand();
 }
 
+// A Reply which carries no IA but NoBinding, see dhcpv6_handle_reply()
+static bool dhcpv6_reply_lost_binding(const void *opt, const void *end)
+{
+	uint16_t otype, olen;
+	uint8_t *odata;
+	bool no_binding = false;
+
+	dhcpv6_for_each_option(opt, end, otype, olen, odata) {
+		if (otype == DHCPV6_OPT_IA_NA || otype == DHCPV6_OPT_IA_PD)
+			return false;
+
+		if (otype == DHCPV6_OPT_STATUS && olen >= 2) {
+			uint16_t code = ((int)odata[0] << 8) | ((int)odata[1]);
+
+			if (code == DHCPV6_UnspecFail)
+				return false;
+
+			if (code == DHCPV6_NoBinding)
+				no_binding = true;
+		}
+	}
+
+	return no_binding;
+}
+
 static int dhcpv6_handle_rebind_reply(enum dhcpv6_msg orig, const int rc,
 		const void *opt, const void *end, const struct sockaddr_in6 *from)
 {
+	// The advert handling below can drop such a Reply before it gets looked at
+	if (dhcpv6_reply_lost_binding(opt, end))
+		return dhcpv6_handle_reply(orig, rc, opt, end, from);
+
 	dhcpv6_handle_advert(orig, rc, opt, end, from);
 	if (dhcpv6_commit_advert() < 0)
 		return -1;
@@ -1436,6 +1465,7 @@ static int dhcpv6_handle_reply(enum dhcpv6_msg orig, _o_unused const int rc,
 	unsigned int state_IAs;
 	unsigned int updated_IAs = 0;
 	bool handled_status_codes[_DHCPV6_Status_Max] = { false, };
+	bool has_ia = false, no_binding = false;
 
 	odhcp6c_expire(true);
 
@@ -1495,6 +1525,7 @@ static int dhcpv6_handle_reply(enum dhcpv6_msg orig, _o_unused const int rc,
 
 			case DHCPV6_OPT_IA_NA:
 			case DHCPV6_OPT_IA_PD:
+				has_ia = true;
 				if (olen > sizeof(struct dhcpv6_ia_hdr) - DHCPV6_OPT_HDR_SIZE) {
 					struct dhcpv6_ia_hdr *ia_hdr = (void*)(&odata[-DHCPV6_OPT_HDR_SIZE]);
 
@@ -1550,6 +1581,8 @@ static int dhcpv6_handle_reply(enum dhcpv6_msg orig, _o_unused const int rc,
 					uint16_t code = ((int)odata[0] << 8) | ((int)odata[1]);
 
 					dhcpv6_handle_status_code(orig, code, mdata, mlen, &ret);
+					if (code == DHCPV6_NoBinding)
+						no_binding = true;
 				}
 				break;
 
@@ -1665,6 +1698,14 @@ static int dhcpv6_handle_reply(enum dhcpv6_msg orig, _o_unused const int rc,
 			if (!dopt || !(dopt->flags & OPT_NO_PASSTHRU))
 				odhcp6c_add_state(STATE_PASSTHRU, &odata[-DHCPV6_OPT_HDR_SIZE], olen + DHCPV6_OPT_HDR_SIZE);
 		}
+	}
+
+	// RFC8415 §18.3.4 puts NoBinding into the IA. A server that sends it for
+	// the whole message and no IA has no binding at all, so start over.
+	if (no_binding && !has_ia && ret > 0 &&
+	    (orig == DHCPV6_MSG_RENEW || orig == DHCPV6_MSG_REBIND)) {
+		dhcpv6_set_state(DHCPV6_RESET);
+		ret = -1;
 	}
 
 	// Bail out if fatal status code was received
