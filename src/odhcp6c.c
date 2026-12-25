@@ -213,8 +213,13 @@ static struct odhcp6c_opt_cfg opt_cfg = {
 	.strict_rfc7550 = 0,
 };
 
+enum {
+	OPT_IGNORE_RA_ONLINK = 256,
+};
+
 static struct option opt_long[] = {
 	{ "strict-rfc7550", no_argument, &opt_cfg.strict_rfc7550, 1 },
+	{ "ignore-ra-onlink", no_argument, NULL, OPT_IGNORE_RA_ONLINK },
 	{ NULL, 0, NULL, 0 },
 };
 
@@ -460,6 +465,10 @@ int main(_o_unused int argc, char* const argv[])
 
 		case 'L':
 			ra_options &= ~RA_RDNSS_DEFAULT_LIFETIME;
+			break;
+
+		case OPT_IGNORE_RA_ONLINK:
+			ra_options |= RA_IGNORE_ONLINK;
 			break;
 
 		case 'e':
@@ -898,6 +907,7 @@ static int usage(void)
 	"	-m <seconds>	Minimum time between accepting RA updates (3)\n"
 	"	-L		Ignore default lifetime for RDNSS records\n"
 	"	-U		Ignore Server Unicast option\n"
+	"	--ignore-ra-onlink	Don't install on-link routes from RA prefix options\n"
 	"       --strict-rfc7550 Enforce RFC7550 compliance\n"
 	"\nInvocation options:\n"
 	"	-p <pidfile>	Set pidfile (/var/run/odhcp6c.pid)\n"

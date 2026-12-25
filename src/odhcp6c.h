@@ -473,6 +473,7 @@ enum dhcpv6_mode {
 
 enum ra_config {
 	RA_RDNSS_DEFAULT_LIFETIME = 1,
+	RA_IGNORE_ONLINK = 2,
 };
 
 enum odhcp6c_ia_mode {
