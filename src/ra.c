@@ -599,10 +599,10 @@ bool ra_process(void)
 				if (ri->prefix_len > 128) {
 					continue;
 				} else if (ri->prefix_len > 64) {
-					if (ri->len < 2)
+					if (ri->len < 3)
 						continue;
 				} else if (ri->prefix_len > 0) {
-					if (ri->len < 1)
+					if (ri->len < 2)
 						continue;
 				}
 
