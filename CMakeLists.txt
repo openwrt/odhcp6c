@@ -62,6 +62,19 @@ if(LIBCAP_NG)
 	target_link_libraries(${PROJECT_NAME} PRIVATE ${libcapng})
 endif(LIBCAP_NG)
 
+option(SECCOMP "Limit the system calls of the unprivileged process, using libseccomp" OFF)
+if(SECCOMP)
+	if(NOT LIBCAP_NG)
+		message(FATAL_ERROR "SECCOMP requires LIBCAP_NG")
+	endif()
+	target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_SECCOMP)
+	target_sources(${PROJECT_NAME} PRIVATE src/seccomp.c)
+	find_path(seccomp_include_dir seccomp.h)
+	target_include_directories(${PROJECT_NAME} PRIVATE ${seccomp_include_dir})
+	find_library(libseccomp seccomp)
+	target_link_libraries(${PROJECT_NAME} PRIVATE ${libseccomp})
+endif(SECCOMP)
+
 
 # Installation
 install(TARGETS ${PROJECT_NAME} DESTINATION sbin/)

@@ -48,6 +48,9 @@ void privsep_request_send(void);
 
 int privsep_monitor(int fd, pid_t worker, const sigset_t *mask);
 
+/* Limit the system calls of the worker */
+int privsep_seccomp(void);
+
 #else /* WITH_LIBCAP_NG */
 
 static inline bool privsep_active(void) { return false; }

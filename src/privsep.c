@@ -145,7 +145,11 @@ int privsep_drop(void)
 	notice("privsep: worker running as uid=%u gid=%u",
 			(unsigned)worker_uid, (unsigned)worker_gid);
 
+#ifdef WITH_SECCOMP
+	return privsep_seccomp();
+#else
 	return 0;
+#endif /* WITH_SECCOMP */
 }
 
 bool privsep_active(void)

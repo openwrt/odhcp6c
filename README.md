@@ -107,6 +107,9 @@ The worker runs as `odhcp6c`, which can be changed with `-DODHCP6C_USER=<user>` 
 `--privsep-user` at run time. If the default user does not exist, `nobody` is used instead.
 `--no-privsep` turns privilege separation off.
 
+Add `-DSECCOMP=ON` (requires libseccomp) to also limit the worker to the system calls it needs. This
+is experimental: a system call missing from the list in `src/seccomp.c` kills the worker.
+
 When ubusd is restarted, the worker has to register its ubus object again as this user. ubusd only
 allows that with an ACL such as `/usr/share/acl.d/odhcp6c.json`:
 
