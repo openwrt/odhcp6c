@@ -841,7 +841,20 @@ int main(_o_unused int argc, char* const argv[])
 		if (signal_usr2 || signal_term)
 			dhcpv6_set_state(DHCPV6_EXIT);
 
-		poll_res = poll(fds, nfds, dhcpv6_get_state_timeout());
+		int timeout = dhcpv6_get_state_timeout();
+
+#ifdef WITH_UBUS
+		if (!ubus) {
+			// Connection lost, retry every second until ubusd is back
+			ubus_init(ifname);
+			ubus = ubus_get_ctx();
+			fds[UBUS_FD_INDEX].fd = ubus ? ubus->sock.fd : -1;
+			if (!ubus && timeout > 1000)
+				timeout = 1000;
+		}
+#endif /* WITH_UBUS */
+
+		poll_res = poll(fds, nfds, timeout);
 		dhcpv6_reset_state_timeout();
 		if (poll_res == -1 && (errno == EINTR || errno == EAGAIN)) {
 			continue;
@@ -851,8 +864,14 @@ int main(_o_unused int argc, char* const argv[])
 			dhcpv6_receive_response(req_msg_type);
 
 #ifdef WITH_UBUS
-		if (fds[1].revents & POLLIN)
+		if (fds[1].revents & POLLIN) {
 			ubus_handle_event(ubus);
+			if (ubus->sock.eof) {
+				error("Lost connection to ubus");
+				ubus_destroy(ubus);
+				ubus = NULL;
+			}
+		}
 #endif /* WITH_UBUS */
 	}
 

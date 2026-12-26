@@ -188,23 +188,12 @@ static struct ubus_object odhcp6c_object = {
 	.n_methods = ARRAY_SIZE(odhcp6c_object_methods),
 };
 
-static void ubus_disconnect_cb(struct ubus_context *ubus)
-{
-	int ret;
-
-	ret = ubus_reconnect(ubus, NULL);
-	if (ret) {
-		error("Cannot reconnect to ubus: %s", ubus_strerror(ret));
-		ubus_destroy(ubus);
-	}
-}
-
 char *ubus_init(const char* interface)
 {
 	int ret = 0;
 
  	if (!(ubus = ubus_connect(NULL)))
-		return NULL;
+		return (char *)ubus_strerror(UBUS_STATUS_CONNECTION_FAILED);
 
 	snprintf(ubus_name, 24, "odhcp6c.%s", interface);
 	odhcp6c_object.name = ubus_name;
@@ -215,7 +204,6 @@ char *ubus_init(const char* interface)
 		return (char *)ubus_strerror(ret);
 	}
 
-	ubus->connection_lost = ubus_disconnect_cb;
 	return NULL;
 }
 
@@ -224,12 +212,12 @@ struct ubus_context *ubus_get_ctx(void)
 	return ubus;
 }
 
-void ubus_destroy(struct ubus_context *ubus)
+void ubus_destroy(struct ubus_context *ctx)
 {
-	notice("Disconnecting from ubus");
-
-	if (ubus != NULL)
-		ubus_free(ubus);
+	if (ctx != NULL) {
+		notice("Disconnecting from ubus");
+		ubus_free(ctx);
+	}
 	ubus = NULL;
 
 	/* Forces re-initialization when we're reusing the same definitions later on. */
