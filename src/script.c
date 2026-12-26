@@ -14,6 +14,7 @@
  */
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <netdb.h>
@@ -94,6 +95,23 @@ void script_hexlify(char *dst, const uint8_t *src, size_t len)
 	*dst = 0;
 }
 
+/*
+ * DNS labels can carry any byte, and musl's dn_expand() copies them unescaped.
+ * Scripts iterate over the exported lists with an unquoted expansion, so a name
+ * containing whitespace would be split and one containing '*' would be globbed.
+ */
+static bool is_valid_domain(const char *name, size_t len)
+{
+	for (size_t i = 0; i < len; ++i) {
+		unsigned char c = name[i];
+
+		if (!isalnum(c) && c != '-' && c != '_' && c != '.')
+			return false;
+	}
+
+	return true;
+}
+
 static void ipv6_to_env(const char *name,
 		const struct in6_addr *addr, size_t cnt)
 {
@@ -137,7 +155,12 @@ static void fqdn_to_env(const char *name, const uint8_t *fqdn, size_t len)
 		if (l <= 0)
 			break;
 		fqdn += l;
-		buf_len += strlen(&buf[buf_len]);
+
+		size_t name_len = strlen(&buf[buf_len]);
+		if (!is_valid_domain(&buf[buf_len], name_len))
+			continue;
+
+		buf_len += name_len;
 		buf[buf_len++] = ' ';
 	}
 
@@ -287,7 +310,7 @@ static void search_to_env(const char *name, const uint8_t *start, size_t len)
 				(uint8_t*)e < &start[len] &&
 				(uint8_t*)odhcp6c_next_entry(e) <= &start[len];
 				e = odhcp6c_next_entry(e)) {
-		if (!e->valid)
+		if (!e->valid || !is_valid_domain((const char *)e->auxtarget, e->auxlen))
 			continue;
 		c = mempcpy(c, e->auxtarget, e->auxlen);
 		*c++ = ' ';
