@@ -466,11 +466,23 @@ void script_call(const char *status, int delay, bool resume)
 	if (resume || !running_script || !action[0])
 		strncpy(action, status, sizeof(action) - 1);
 
+	/*
+	 * SIGCHLD: do not reap the child before its pid is stored in 'running'.
+	 * SIGTERM: a newer event may kill() the child before it has replaced the
+	 * inherited handler, which would only set a flag and let it run on.
+	 */
+	sigset_t mask, omask;
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGCHLD);
+	sigaddset(&mask, SIGTERM);
+	sigprocmask(SIG_BLOCK, &mask, &omask);
+
 	pid_t pid = fork();
 
 	if (pid < 0) {
 		error("Failed to fork script handler: %s", strerror(errno));
 		running = 0;
+		sigprocmask(SIG_SETMASK, &omask, NULL);
 		return;
 	}
 
@@ -481,6 +493,7 @@ void script_call(const char *status, int delay, bool resume)
 		if (!resume)
 			action[0] = 0;
 
+		sigprocmask(SIG_SETMASK, &omask, NULL);
 	} else if (pid == 0) {
 		size_t dns_len, search_len, custom_len, sntp_ip_len, ntp_ip_len, ntp_dns_len;
 		size_t sip_ip_len, sip_fqdn_len, aftr_name_len, addr_len;
@@ -488,6 +501,7 @@ void script_call(const char *status, int delay, bool resume)
 		size_t capt_port_ra_len, capt_port_dhcpv6_len;
 
 		signal(SIGTERM, SIG_DFL);
+		sigprocmask(SIG_SETMASK, &omask, NULL);
 		if (delay > 0) {
 			sleep(delay);
 			odhcp6c_expire(false);
