@@ -50,6 +50,18 @@ if(${UBUS})
 	target_link_libraries(${PROJECT_NAME} PRIVATE ${libubus})
 endif(${UBUS})
 
+option(LIBCAP_NG "Support privilege separation, using libcap-ng" OFF)
+set(ODHCP6C_USER "odhcp6c" CACHE STRING "Default user for privilege separation")
+if(LIBCAP_NG)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE WITH_LIBCAP_NG)
+	target_compile_definitions(${PROJECT_NAME} PRIVATE ODHCP6C_USER="${ODHCP6C_USER}")
+	target_sources(${PROJECT_NAME} PRIVATE src/privsep.c src/privsep_monitor.c)
+	find_path(capng_include_dir cap-ng.h)
+	target_include_directories(${PROJECT_NAME} PRIVATE ${capng_include_dir})
+	find_library(libcapng cap-ng)
+	target_link_libraries(${PROJECT_NAME} PRIVATE ${libcapng})
+endif(LIBCAP_NG)
+
 
 # Installation
 install(TARGETS ${PROJECT_NAME} DESTINATION sbin/)

@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "odhcp6c.h"
+#include "privsep.h"
 
 static const char hexdigits[] = "0123456789abcdef";
 static const int8_t hexvals[] = {
@@ -45,14 +46,30 @@ static char *argv[4] = {NULL, NULL, action, NULL};
 static volatile pid_t running = 0;
 static time_t started;
 
+void script_reaped(pid_t pid)
+{
+	if (running == pid)
+		running = 0;
+}
+
 static void script_sighandle(int signal)
 {
 	if (signal == SIGCHLD) {
 		pid_t child;
 
 		while ((child = waitpid(-1, NULL, WNOHANG)) > 0)
-			if (running == child)
-				running = 0;
+			script_reaped(child);
+	}
+}
+
+/* Takes ownership of buf */
+static void script_putenv(char *buf)
+{
+	if (privsep_active()) {
+		privsep_request_env(buf);
+		free(buf);
+	} else {
+		putenv(buf);
 	}
 }
 
@@ -116,7 +133,7 @@ static void ipv6_to_env(const char *name,
 		buf_len--;
 
 	buf[buf_len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void fqdn_to_env(const char *name, const uint8_t *fqdn, size_t len)
@@ -145,7 +162,7 @@ static void fqdn_to_env(const char *name, const uint8_t *fqdn, size_t len)
 		buf_len--;
 
 	buf[buf_len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void string_to_env(const char *name, const uint8_t *string, size_t len)
@@ -160,7 +177,7 @@ static void string_to_env(const char *name, const uint8_t *string, size_t len)
 	buf[name_len] = '=';
 	memcpy(&buf[name_len + 1], string, len);
 	buf[name_len + 1 + len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void bin_to_env(uint8_t *opts, size_t len)
@@ -179,7 +196,7 @@ static void bin_to_env(uint8_t *opts, size_t len)
 		buf_len += strlen(buf);
 
 		script_hexlify(&buf[buf_len], odata, olen);
-		putenv(buf);
+		script_putenv(buf);
 	}
 }
 
@@ -268,7 +285,7 @@ static void entry_to_env(const char *name, const void *data, size_t len, enum en
 		buf_len--;
 
 	buf[buf_len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void search_to_env(const char *name, const uint8_t *start, size_t len)
@@ -297,7 +314,7 @@ static void search_to_env(const char *name, const uint8_t *start, size_t len)
 		c--;
 
 	*c = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void int_to_env(const char *name, int value)
@@ -309,7 +326,7 @@ static void int_to_env(const char *name, int value)
 		return;
 
 	snprintf(buf, len, "%s=%d", name, value);
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void s46_to_env_portparams(const uint8_t *data, size_t len, FILE *fp)
@@ -339,6 +356,9 @@ static void s46_to_env(enum odhcp6c_state state, const uint8_t *data, size_t len
 	size_t strsize;
 
 	FILE *fp = open_memstream(&str, &strsize);
+	if (!fp)
+		return;
+
 	fputs(name, fp);
 	fputc('=', fp);
 
@@ -437,8 +457,12 @@ static void s46_to_env(enum odhcp6c_state state, const uint8_t *data, size_t len
 		}
 	}
 
-	fclose(fp);
-	putenv(str);
+	if (fclose(fp)) {
+		free(str);
+		return;
+	}
+
+	script_putenv(str);
 }
 
 static void script_build_env(void)
@@ -520,11 +544,29 @@ static void script_build_env(void)
 	if (buf) {
 		strncpy(buf, "PASSTHRU=", 10);
 		script_hexlify(&buf[9], passthru, passthru_len);
-		putenv(buf);
+		script_putenv(buf);
 	}
 }
 
 void script_call(const char *status, int delay, bool resume)
+{
+	if (!privsep_active()) {
+		script_run(status, delay, resume, NULL, 0);
+		return;
+	}
+
+	/* The lifetimes are those of now, not of the end of the delay */
+	privsep_request_begin(status, delay, resume);
+	script_build_env();
+	privsep_request_send();
+}
+
+/*
+ * Run the script with the given NUL-terminated variables or, if env is NULL,
+ * with those built from the client state once the delay is over.
+ */
+void script_run(const char *status, int delay, bool resume,
+		char *env, size_t env_len)
 {
 	time_t now = odhcp6c_get_milli_time() / 1000;
 	bool running_script = false;
@@ -579,13 +621,21 @@ void script_call(const char *status, int delay, bool resume)
 		sigprocmask(SIG_SETMASK, &omask, NULL);
 	} else if (pid == 0) {
 		signal(SIGTERM, SIG_DFL);
+		if (env)
+			sigemptyset(&omask);	/* the monitor blocks its signals */
 		sigprocmask(SIG_SETMASK, &omask, NULL);
-		if (delay > 0) {
+		if (delay > 0)
 			sleep(delay);
-			odhcp6c_expire(false);
-		}
 
-		script_build_env();
+		if (env) {
+			for (char *end = env + env_len; env < end; env += strlen(env) + 1)
+				putenv(env);
+		} else {
+			if (delay > 0)
+				odhcp6c_expire(false);
+
+			script_build_env();
+		}
 
 		execv(argv[0], argv);
 		_exit(128);
