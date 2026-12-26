@@ -27,6 +27,7 @@
 #include <unistd.h>
 
 #include "odhcp6c.h"
+#include "privsep.h"
 
 static const char hexdigits[] = "0123456789abcdef";
 static const int8_t hexvals[] = {
@@ -45,14 +46,30 @@ static char *argv[4] = {NULL, NULL, action, NULL};
 static volatile pid_t running = 0;
 static time_t started;
 
+void script_reaped(pid_t pid)
+{
+	if (running == pid)
+		running = 0;
+}
+
 static void script_sighandle(int signal)
 {
 	if (signal == SIGCHLD) {
 		pid_t child;
 
 		while ((child = waitpid(-1, NULL, WNOHANG)) > 0)
-			if (running == child)
-				running = 0;
+			script_reaped(child);
+	}
+}
+
+/* Takes ownership of buf */
+static void script_putenv(char *buf)
+{
+	if (privsep_active()) {
+		privsep_request_env(buf);
+		free(buf);
+	} else {
+		putenv(buf);
 	}
 }
 
@@ -116,7 +133,7 @@ static void ipv6_to_env(const char *name,
 		buf_len--;
 
 	buf[buf_len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void fqdn_to_env(const char *name, const uint8_t *fqdn, size_t len)
@@ -145,7 +162,7 @@ static void fqdn_to_env(const char *name, const uint8_t *fqdn, size_t len)
 		buf_len--;
 
 	buf[buf_len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void string_to_env(const char *name, const uint8_t *string, size_t len)
@@ -160,7 +177,7 @@ static void string_to_env(const char *name, const uint8_t *string, size_t len)
 	buf[name_len] = '=';
 	memcpy(&buf[name_len + 1], string, len);
 	buf[name_len + 1 + len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void bin_to_env(uint8_t *opts, size_t len)
@@ -179,7 +196,7 @@ static void bin_to_env(uint8_t *opts, size_t len)
 		buf_len += strlen(buf);
 
 		script_hexlify(&buf[buf_len], odata, olen);
-		putenv(buf);
+		script_putenv(buf);
 	}
 }
 
@@ -268,7 +285,7 @@ static void entry_to_env(const char *name, const void *data, size_t len, enum en
 		buf_len--;
 
 	buf[buf_len] = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void search_to_env(const char *name, const uint8_t *start, size_t len)
@@ -297,7 +314,7 @@ static void search_to_env(const char *name, const uint8_t *start, size_t len)
 		c--;
 
 	*c = '\0';
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void int_to_env(const char *name, int value)
@@ -309,7 +326,7 @@ static void int_to_env(const char *name, int value)
 		return;
 
 	snprintf(buf, len, "%s=%d", name, value);
-	putenv(buf);
+	script_putenv(buf);
 }
 
 static void s46_to_env_portparams(const uint8_t *data, size_t len, FILE *fp)
@@ -339,6 +356,9 @@ static void s46_to_env(enum odhcp6c_state state, const uint8_t *data, size_t len
 	size_t strsize;
 
 	FILE *fp = open_memstream(&str, &strsize);
+	if (!fp)
+		return;
+
 	fputs(name, fp);
 	fputc('=', fp);
 
@@ -437,11 +457,116 @@ static void s46_to_env(enum odhcp6c_state state, const uint8_t *data, size_t len
 		}
 	}
 
-	fclose(fp);
-	putenv(str);
+	if (fclose(fp)) {
+		free(str);
+		return;
+	}
+
+	script_putenv(str);
+}
+
+static void script_build_env(void)
+{
+	size_t dns_len, search_len, custom_len, sntp_ip_len, ntp_ip_len, ntp_dns_len;
+	size_t sip_ip_len, sip_fqdn_len, aftr_name_len, addr_len;
+	size_t s46_mapt_len, s46_mape_len, s46_lw_len, passthru_len;
+	size_t capt_port_ra_len, capt_port_dhcpv6_len;
+
+	struct in6_addr *addr = odhcp6c_get_state(STATE_SERVER_ADDR, &addr_len);
+	struct in6_addr *dns = odhcp6c_get_state(STATE_DNS, &dns_len);
+	uint8_t *search = odhcp6c_get_state(STATE_SEARCH, &search_len);
+	uint8_t *custom = odhcp6c_get_state(STATE_CUSTOM_OPTS, &custom_len);
+	struct in6_addr *sntp = odhcp6c_get_state(STATE_SNTP_IP, &sntp_ip_len);
+	struct in6_addr *ntp = odhcp6c_get_state(STATE_NTP_IP, &ntp_ip_len);
+	uint8_t *ntp_dns = odhcp6c_get_state(STATE_NTP_FQDN, &ntp_dns_len);
+	struct in6_addr *sip = odhcp6c_get_state(STATE_SIP_IP, &sip_ip_len);
+	uint8_t *sip_fqdn = odhcp6c_get_state(STATE_SIP_FQDN, &sip_fqdn_len);
+	uint8_t *aftr_name = odhcp6c_get_state(STATE_AFTR_NAME, &aftr_name_len);
+	uint8_t *s46_mapt = odhcp6c_get_state(STATE_S46_MAPT, &s46_mapt_len);
+	uint8_t *s46_mape = odhcp6c_get_state(STATE_S46_MAPE, &s46_mape_len);
+	uint8_t *s46_lw = odhcp6c_get_state(STATE_S46_LW, &s46_lw_len);
+	uint8_t *capt_port_ra = odhcp6c_get_state(STATE_CAPT_PORT_RA, &capt_port_ra_len);
+	uint8_t *capt_port_dhcpv6 = odhcp6c_get_state(STATE_CAPT_PORT_DHCPV6, &capt_port_dhcpv6_len);
+	uint8_t *passthru = odhcp6c_get_state(STATE_PASSTHRU, &passthru_len);
+
+	size_t prefix_len, address_len, ra_pref_len,
+		ra_route_len, ra_dns_len, ra_search_len;
+	uint8_t *prefix = odhcp6c_get_state(STATE_IA_PD, &prefix_len);
+	uint8_t *address = odhcp6c_get_state(STATE_IA_NA, &address_len);
+	uint8_t *ra_pref = odhcp6c_get_state(STATE_RA_PREFIX, &ra_pref_len);
+	uint8_t *ra_route = odhcp6c_get_state(STATE_RA_ROUTE, &ra_route_len);
+	uint8_t *ra_dns = odhcp6c_get_state(STATE_RA_DNS, &ra_dns_len);
+	uint8_t *ra_search = odhcp6c_get_state(STATE_RA_SEARCH, &ra_search_len);
+
+	/* RFC8910 §3 */
+	if (capt_port_ra_len > 0 && capt_port_dhcpv6_len > 0) {
+		if (capt_port_ra_len != capt_port_dhcpv6_len ||
+			memcmp(capt_port_dhcpv6, capt_port_ra, capt_port_dhcpv6_len))
+			error(
+				"%s received via different vectors differ: preferring URI from DHCPv6",
+				CAPT_PORT_URI_STR);
+	}
+
+	ipv6_to_env("SERVER", addr, addr_len / sizeof(*addr));
+	ipv6_to_env("RDNSS", dns, dns_len / sizeof(*dns));
+	ipv6_to_env("SNTP_IP", sntp, sntp_ip_len / sizeof(*sntp));
+	ipv6_to_env("NTP_IP", ntp, ntp_ip_len / sizeof(*ntp));
+	fqdn_to_env("NTP_FQDN", ntp_dns, ntp_dns_len);
+	ipv6_to_env("SIP_IP", sip, sip_ip_len / sizeof(*sip));
+	fqdn_to_env("DOMAINS", search, search_len);
+	fqdn_to_env("SIP_DOMAIN", sip_fqdn, sip_fqdn_len);
+	fqdn_to_env("AFTR", aftr_name, aftr_name_len);
+	s46_to_env(STATE_S46_MAPE, s46_mape, s46_mape_len);
+	s46_to_env(STATE_S46_MAPT, s46_mapt, s46_mapt_len);
+	s46_to_env(STATE_S46_LW, s46_lw, s46_lw_len);
+	if (capt_port_dhcpv6_len > 0)
+		string_to_env(CAPT_PORT_URI_STR, capt_port_dhcpv6, capt_port_dhcpv6_len);
+	else if (capt_port_ra_len > 0)
+		string_to_env(CAPT_PORT_URI_STR, capt_port_ra, capt_port_ra_len);
+	bin_to_env(custom, custom_len);
+
+	if (odhcp6c_is_bound()) {
+		entry_to_env("PREFIXES", prefix, prefix_len, ENTRY_PREFIX);
+		entry_to_env("ADDRESSES", address, address_len, ENTRY_ADDRESS);
+	}
+
+	entry_to_env("RA_ADDRESSES", ra_pref, ra_pref_len, ENTRY_ADDRESS);
+	entry_to_env("RA_ROUTES", ra_route, ra_route_len, ENTRY_ROUTE);
+	entry_to_env("RA_DNS", ra_dns, ra_dns_len, ENTRY_HOST);
+	search_to_env("RA_DOMAINS", ra_search, ra_search_len);
+
+	int_to_env("RA_HOPLIMIT", ra_get_hoplimit());
+	int_to_env("RA_MTU", ra_get_mtu());
+	int_to_env("RA_REACHABLE", ra_get_reachable());
+	int_to_env("RA_RETRANSMIT", ra_get_retransmit());
+
+	char *buf = malloc(10 + passthru_len * 2);
+	if (buf) {
+		strncpy(buf, "PASSTHRU=", 10);
+		script_hexlify(&buf[9], passthru, passthru_len);
+		script_putenv(buf);
+	}
 }
 
 void script_call(const char *status, int delay, bool resume)
+{
+	if (!privsep_active()) {
+		script_run(status, delay, resume, NULL, 0);
+		return;
+	}
+
+	/* The lifetimes are those of now, not of the end of the delay */
+	privsep_request_begin(status, delay, resume);
+	script_build_env();
+	privsep_request_send();
+}
+
+/*
+ * Run the script with the given NUL-terminated variables or, if env is NULL,
+ * with those built from the client state once the delay is over.
+ */
+void script_run(const char *status, int delay, bool resume,
+		char *env, size_t env_len)
 {
 	time_t now = odhcp6c_get_milli_time() / 1000;
 	bool running_script = false;
@@ -466,11 +591,23 @@ void script_call(const char *status, int delay, bool resume)
 	if (resume || !running_script || !action[0])
 		strncpy(action, status, sizeof(action) - 1);
 
+	/*
+	 * SIGCHLD: do not reap the child before its pid is stored in 'running'.
+	 * SIGTERM: a newer event may kill() the child before it has replaced the
+	 * inherited handler, which would only set a flag and let it run on.
+	 */
+	sigset_t mask, omask;
+	sigemptyset(&mask);
+	sigaddset(&mask, SIGCHLD);
+	sigaddset(&mask, SIGTERM);
+	sigprocmask(SIG_BLOCK, &mask, &omask);
+
 	pid_t pid = fork();
 
 	if (pid < 0) {
 		error("Failed to fork script handler: %s", strerror(errno));
 		running = 0;
+		sigprocmask(SIG_SETMASK, &omask, NULL);
 		return;
 	}
 
@@ -481,91 +618,23 @@ void script_call(const char *status, int delay, bool resume)
 		if (!resume)
 			action[0] = 0;
 
+		sigprocmask(SIG_SETMASK, &omask, NULL);
 	} else if (pid == 0) {
-		size_t dns_len, search_len, custom_len, sntp_ip_len, ntp_ip_len, ntp_dns_len;
-		size_t sip_ip_len, sip_fqdn_len, aftr_name_len, addr_len;
-		size_t s46_mapt_len, s46_mape_len, s46_lw_len, passthru_len;
-		size_t capt_port_ra_len, capt_port_dhcpv6_len;
-
 		signal(SIGTERM, SIG_DFL);
-		if (delay > 0) {
+		if (env)
+			sigemptyset(&omask);	/* the monitor blocks its signals */
+		sigprocmask(SIG_SETMASK, &omask, NULL);
+		if (delay > 0)
 			sleep(delay);
-			odhcp6c_expire(false);
-		}
 
-		struct in6_addr *addr = odhcp6c_get_state(STATE_SERVER_ADDR, &addr_len);
-		struct in6_addr *dns = odhcp6c_get_state(STATE_DNS, &dns_len);
-		uint8_t *search = odhcp6c_get_state(STATE_SEARCH, &search_len);
-		uint8_t *custom = odhcp6c_get_state(STATE_CUSTOM_OPTS, &custom_len);
-		struct in6_addr *sntp = odhcp6c_get_state(STATE_SNTP_IP, &sntp_ip_len);
-		struct in6_addr *ntp = odhcp6c_get_state(STATE_NTP_IP, &ntp_ip_len);
-		uint8_t *ntp_dns = odhcp6c_get_state(STATE_NTP_FQDN, &ntp_dns_len);
-		struct in6_addr *sip = odhcp6c_get_state(STATE_SIP_IP, &sip_ip_len);
-		uint8_t *sip_fqdn = odhcp6c_get_state(STATE_SIP_FQDN, &sip_fqdn_len);
-		uint8_t *aftr_name = odhcp6c_get_state(STATE_AFTR_NAME, &aftr_name_len);
-		uint8_t *s46_mapt = odhcp6c_get_state(STATE_S46_MAPT, &s46_mapt_len);
-		uint8_t *s46_mape = odhcp6c_get_state(STATE_S46_MAPE, &s46_mape_len);
-		uint8_t *s46_lw = odhcp6c_get_state(STATE_S46_LW, &s46_lw_len);
-		uint8_t *capt_port_ra = odhcp6c_get_state(STATE_CAPT_PORT_RA, &capt_port_ra_len);
-		uint8_t *capt_port_dhcpv6 = odhcp6c_get_state(STATE_CAPT_PORT_DHCPV6, &capt_port_dhcpv6_len);
-		uint8_t *passthru = odhcp6c_get_state(STATE_PASSTHRU, &passthru_len);
+		if (env) {
+			for (char *end = env + env_len; env < end; env += strlen(env) + 1)
+				putenv(env);
+		} else {
+			if (delay > 0)
+				odhcp6c_expire(false);
 
-		size_t prefix_len, address_len, ra_pref_len,
-			ra_route_len, ra_dns_len, ra_search_len;
-		uint8_t *prefix = odhcp6c_get_state(STATE_IA_PD, &prefix_len);
-		uint8_t *address = odhcp6c_get_state(STATE_IA_NA, &address_len);
-		uint8_t *ra_pref = odhcp6c_get_state(STATE_RA_PREFIX, &ra_pref_len);
-		uint8_t *ra_route = odhcp6c_get_state(STATE_RA_ROUTE, &ra_route_len);
-		uint8_t *ra_dns = odhcp6c_get_state(STATE_RA_DNS, &ra_dns_len);
-		uint8_t *ra_search = odhcp6c_get_state(STATE_RA_SEARCH, &ra_search_len);
-
-		/* RFC8910 §3 */
-		if (capt_port_ra_len > 0 && capt_port_dhcpv6_len > 0) {
-			if (capt_port_ra_len != capt_port_dhcpv6_len ||
-				memcmp(capt_port_dhcpv6, capt_port_ra, capt_port_dhcpv6_len))
-				error(
-					"%s received via different vectors differ: preferring URI from DHCPv6",
-					CAPT_PORT_URI_STR);
-		}
-
-		ipv6_to_env("SERVER", addr, addr_len / sizeof(*addr));
-		ipv6_to_env("RDNSS", dns, dns_len / sizeof(*dns));
-		ipv6_to_env("SNTP_IP", sntp, sntp_ip_len / sizeof(*sntp));
-		ipv6_to_env("NTP_IP", ntp, ntp_ip_len / sizeof(*ntp));
-		fqdn_to_env("NTP_FQDN", ntp_dns, ntp_dns_len);
-		ipv6_to_env("SIP_IP", sip, sip_ip_len / sizeof(*sip));
-		fqdn_to_env("DOMAINS", search, search_len);
-		fqdn_to_env("SIP_DOMAIN", sip_fqdn, sip_fqdn_len);
-		fqdn_to_env("AFTR", aftr_name, aftr_name_len);
-		s46_to_env(STATE_S46_MAPE, s46_mape, s46_mape_len);
-		s46_to_env(STATE_S46_MAPT, s46_mapt, s46_mapt_len);
-		s46_to_env(STATE_S46_LW, s46_lw, s46_lw_len);
-		if (capt_port_dhcpv6_len > 0)
-			string_to_env(CAPT_PORT_URI_STR, capt_port_dhcpv6, capt_port_dhcpv6_len);
-		else if (capt_port_ra_len > 0)
-			string_to_env(CAPT_PORT_URI_STR, capt_port_ra, capt_port_ra_len);
-		bin_to_env(custom, custom_len);
-
-		if (odhcp6c_is_bound()) {
-			entry_to_env("PREFIXES", prefix, prefix_len, ENTRY_PREFIX);
-			entry_to_env("ADDRESSES", address, address_len, ENTRY_ADDRESS);
-		}
-
-		entry_to_env("RA_ADDRESSES", ra_pref, ra_pref_len, ENTRY_ADDRESS);
-		entry_to_env("RA_ROUTES", ra_route, ra_route_len, ENTRY_ROUTE);
-		entry_to_env("RA_DNS", ra_dns, ra_dns_len, ENTRY_HOST);
-		search_to_env("RA_DOMAINS", ra_search, ra_search_len);
-
-		int_to_env("RA_HOPLIMIT", ra_get_hoplimit());
-		int_to_env("RA_MTU", ra_get_mtu());
-		int_to_env("RA_REACHABLE", ra_get_reachable());
-		int_to_env("RA_RETRANSMIT", ra_get_retransmit());
-
-		char *buf = malloc(10 + passthru_len * 2);
-		if (buf) {
-			strncpy(buf, "PASSTHRU=", 10);
-			script_hexlify(&buf[9], passthru, passthru_len);
-			putenv(buf);
+			script_build_env();
 		}
 
 		execv(argv[0], argv);

@@ -94,6 +94,30 @@ The script is called with the following parameters: `<interface>` `<state>`
 
 
 
+## Privilege Separation
+
+Build with `-DLIBCAP_NG=ON` (requires libcap-ng) to run the network-facing part of odhcp6c without
+root privileges. If started as root, odhcp6c then splits into two processes:
+
+* The monitor stays root. It runs the state script and passes signals on to the worker.
+* The worker does everything else. It runs as an unprivileged user and only keeps the capabilities
+  `CAP_NET_BIND_SERVICE` and `CAP_NET_RAW`.
+
+The worker runs as `odhcp6c`, which can be changed with `-DODHCP6C_USER=<user>` at build time or
+`--privsep-user` at run time. If the default user does not exist, `nobody` is used instead.
+`--no-privsep` turns privilege separation off.
+
+Add `-DSECCOMP=ON` (requires libseccomp) to also limit the worker to the system calls it needs. This
+is experimental: a system call missing from the list in `src/seccomp.c` kills the worker.
+
+When ubusd is restarted, the worker has to register its ubus object again as this user. ubusd only
+allows that with an ACL such as `/usr/share/acl.d/odhcp6c.json`:
+
+```
+{ "user": "odhcp6c", "publish": [ "odhcp6c.*" ] }
+```
+
+
 ## Ubus Integration
 
 Build with `ENABLE_UBUS` flag to connect odhcp6c to ubus. Object is registered at : `odhcp6c.{ifname}`.

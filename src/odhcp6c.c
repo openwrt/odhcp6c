@@ -38,6 +38,7 @@
 
 #include "config.h"
 #include "odhcp6c.h"
+#include "privsep.h"
 #include "ra.h"
 #include "ubus.h"
 
@@ -213,8 +214,17 @@ static struct odhcp6c_opt_cfg opt_cfg = {
 	.strict_rfc7550 = 0,
 };
 
+#ifdef WITH_LIBCAP_NG
+#define OPT_PRIVSEP_USER 256
+static int no_privsep = 0;
+#endif /* WITH_LIBCAP_NG */
+
 static struct option opt_long[] = {
 	{ "strict-rfc7550", no_argument, &opt_cfg.strict_rfc7550, 1 },
+#ifdef WITH_LIBCAP_NG
+	{ "no-privsep", no_argument, &no_privsep, 1 },
+	{ "privsep-user", required_argument, NULL, OPT_PRIVSEP_USER },
+#endif /* WITH_LIBCAP_NG */
 	{ NULL, 0, NULL, 0 },
 };
 
@@ -240,6 +250,9 @@ int main(_o_unused int argc, char* const argv[])
 	ra_ifid_mode_t ra_ifid_mode = RA_IFID_LLA;
 	bool terminate = false;
 	bool deprecated_opt = false;
+#ifdef WITH_LIBCAP_NG
+	const char *privsep_user = NULL;
+#endif /* WITH_LIBCAP_NG */
 
 	config_dhcp = config_dhcp_get();
 	config_dhcp_reset();
@@ -250,6 +263,12 @@ int main(_o_unused int argc, char* const argv[])
 		switch (c) {
 		case 0:
 			break;
+
+#ifdef WITH_LIBCAP_NG
+		case OPT_PRIVSEP_USER:
+			privsep_user = optarg;
+			break;
+#endif /* WITH_LIBCAP_NG */
 
 		case 'S':
 			config_set_allow_slaac_only(false);
@@ -554,6 +573,20 @@ int main(_o_unused int argc, char* const argv[])
 		config_dhcp->log_syslog = false;
 	}
 
+#ifdef WITH_LIBCAP_NG
+	if (!no_privsep && geteuid() == 0) {
+		script_init(script, ifname);
+		if (privsep_start(privsep_user))
+			return 4;
+
+		// The pidfile belongs to the monitor
+		free(pidfile_path);
+		pidfile_path = NULL;
+	} else if (privsep_user) {
+		warn("Running without privilege separation, ignoring --privsep-user");
+	}
+#endif /* WITH_LIBCAP_NG */
+
 	if (deprecated_opt)
 		warn("The -v flag is deprecated and will be removed. Use -l[0-7].");
 
@@ -591,6 +624,11 @@ int main(_o_unused int argc, char* const argv[])
 	fds[UBUS_FD_INDEX].events = POLLIN;
 	nfds++;
 #endif /* WITH_UBUS */
+
+#ifdef WITH_LIBCAP_NG
+	if (privsep_active() && privsep_drop())
+		return 4;
+#endif /* WITH_LIBCAP_NG */
 
 	notify_state_change("started", 0, false);
 
@@ -899,6 +937,10 @@ static int usage(void)
 	"	-L		Ignore default lifetime for RDNSS records\n"
 	"	-U		Ignore Server Unicast option\n"
 	"       --strict-rfc7550 Enforce RFC7550 compliance\n"
+#ifdef WITH_LIBCAP_NG
+	"       --no-privsep	Do not use privilege separation\n"
+	"       --privsep-user <user> Unprivileged user to run as (" ODHCP6C_USER ")\n"
+#endif /* WITH_LIBCAP_NG */
 	"\nInvocation options:\n"
 	"	-p <pidfile>	Set pidfile (/var/run/odhcp6c.pid)\n"
 	"	-d		Daemonize\n"

@@ -39,7 +39,7 @@ jobs:
             packages: gcc-riscv64-linux-gnu
           - arch: x86_64
             gcc: /usr/bin/x86_64-linux-gnu-gcc
-            packages: gcc-x86-64-linux-gnu
+            packages: gcc-x86-64-linux-gnu libcap-ng-dev libseccomp-dev
     outputs:
       size-aarch64-without-ubus: ${{ steps.without_ubus.outputs.size_aarch64 }}
       size-aarch64-with-ubus: ${{ steps.with_ubus.outputs.size_aarch64 }}
@@ -152,6 +152,20 @@ jobs:
             -B $BUILD_DIR -S .
           make -C $BUILD_DIR
           echo "size_${{ matrix.arch }}=$( find $BUILD_DIR -type f -name odhcp6c -printf '%s' )" >> $GITHUB_OUTPUT
+
+      - name: Build odhcp6c (with privilege separation)
+        if: matrix.arch == 'x86_64'
+        env:
+          BUILD_DIR: build/odhcp6c-with-privsep
+        run: |
+          cmake \
+            -DCMAKE_C_COMPILER=${{ matrix.gcc }} \
+            -DCMAKE_PREFIX_PATH=${GITHUB_WORKSPACE}/build \
+            -DUBUS=ON \
+            -DLIBCAP_NG=ON \
+            -DSECCOMP=ON \
+            -B $BUILD_DIR -S .
+          make -C $BUILD_DIR
 
       - name: Upload binaries
         uses: actions/upload-artifact@v4
