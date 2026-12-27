@@ -11,7 +11,7 @@ env:
 jobs:
   build:
     name: Build ${{ matrix.arch }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -25,9 +25,12 @@ jobs:
           - arch: mips
             gcc: /usr/bin/mips-linux-gnu-gcc
             packages: gcc-mips-linux-gnu
+            # Ubuntu 26.04 has no MIPS cross compilers
+            runner: ubuntu-24.04
           - arch: mips64
             gcc: /usr/bin/mips64-linux-gnuabi64-gcc
             packages: gcc-mips64-linux-gnuabi64
+            runner: ubuntu-24.04
           - arch: powerpc
             gcc: /usr/bin/powerpc-linux-gnu-gcc
             packages: gcc-powerpc-linux-gnu
