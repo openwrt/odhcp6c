@@ -1763,6 +1763,30 @@ static int dhcpv6_handle_reply(enum dhcpv6_msg orig, _o_unused const int rc,
 	return ret;
 }
 
+static void dhcpv6_set_entry_timers(struct odhcp6c_entry *entry, uint32_t t1, uint32_t t2)
+{
+	/* A deprecated lease has no preferred lifetime left, so derive its
+	 * timers from the valid lifetime. */
+	uint32_t lifetime = entry->preferred ? entry->preferred : entry->valid;
+
+	entry->t1 = t1 ? t1 : (lifetime != UINT32_MAX ? 0.5 * lifetime : UINT32_MAX);
+	entry->t2 = t2 ? t2 : (lifetime != UINT32_MAX ? 0.8 * lifetime : UINT32_MAX);
+
+	/* RFC 8415 §14.2: when T1 and/or T2 are left to the client, it MUST
+	 * choose a time to avoid packet storms and MUST NOT transmit
+	 * immediately. */
+	if (entry->valid) {
+		if (!t1 && entry->t1 < DHCPV6_REN_INIT_RT)
+			entry->t1 = DHCPV6_REN_INIT_RT;
+
+		if (!t2 && entry->t2 < DHCPV6_REB_INIT_RT)
+			entry->t2 = DHCPV6_REB_INIT_RT;
+	}
+
+	if (entry->t1 > entry->t2)
+		entry->t1 = entry->t2;
+}
+
 static unsigned int dhcpv6_parse_ia(void *opt, void *end, int *ret)
 {
 	struct dhcpv6_ia_hdr *ia_hdr = (struct dhcpv6_ia_hdr *)opt;
@@ -1818,10 +1842,7 @@ static unsigned int dhcpv6_parse_ia(void *opt, void *end, int *ret)
 			Recommended values for T1 and T2 are 0.5 and 0.8 times the
 			shortest preferred lifetime of the prefixes in the IA_PD that the
 			server is willing to extend. */
-			entry.t1 = (t1 ? t1 : (entry.preferred != UINT32_MAX ? 0.5 * entry.preferred : UINT32_MAX));
-			entry.t2 = (t2 ? t2 : (entry.preferred != UINT32_MAX ? 0.8 * entry.preferred : UINT32_MAX));
-			if (entry.t1 > entry.t2)
-				entry.t1 = entry.t2;
+			dhcpv6_set_entry_timers(&entry, t1, t2);
 
 			entry.length = prefix->prefix;
 			entry.target = prefix->addr;
@@ -1909,10 +1930,7 @@ static unsigned int dhcpv6_parse_ia(void *opt, void *end, int *ret)
 			if (entry.preferred > entry.valid)
 				continue;
 
-			entry.t1 = (t1 ? t1 : (entry.preferred != UINT32_MAX ? 0.5 * entry.preferred : UINT32_MAX));
-			entry.t2 = (t2 ? t2 : (entry.preferred != UINT32_MAX ? 0.8 * entry.preferred : UINT32_MAX));
-			if (entry.t1 > entry.t2)
-				entry.t1 = entry.t2;
+			dhcpv6_set_entry_timers(&entry, t1, t2);
 
 			entry.length = 128;
 			entry.target = addr->addr;
@@ -2278,7 +2296,9 @@ int dhcpv6_send_request(enum dhcpv6_msg req_msg_type)
 		retx->reply_ret = -1;
 
 		if (req_msg_type == DHCPV6_MSG_UNKNOWN)
-			retx->timeout = t1;
+			/* T1 is still 0 here when the last Renew/Rebind was answered
+			 * with an error. Wait before trying again, see RFC 8415 §14.1. */
+			retx->timeout = t1 ? t1 : DHCPV6_REN_INIT_RT;
 		else if (req_msg_type == DHCPV6_MSG_RENEW)
 			retx->timeout = (t2 > t1) ? t2 - t1 : ((t1 == UINT32_MAX) ? UINT32_MAX : 0);
 		else if (req_msg_type == DHCPV6_MSG_REBIND)
