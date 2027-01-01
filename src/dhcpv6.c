@@ -252,6 +252,7 @@ static int dhcpv6_state_timeout = 0;
 // Authentication options
 static enum odhcp6c_auth_protocol auth_protocol = AUTH_PROT_RKAP;
 static uint8_t reconf_key[16];
+static bool reconf_key_valid;
 static uint64_t reconf_replay;
 static bool reconf_replay_seen;
 
@@ -1142,6 +1143,11 @@ static bool dhcpv6_response_is_valid(const void *buf, ssize_t len,
 				if (olen != 28 || r->protocol != AUTH_PROT_RKAP || r->algorithm != AUTH_ALG_HMACMD5 || rkap->reconf_type != RKAP_TYPE_HMACMD5)
 					continue;
 
+				/* Without a key from the server there is nothing to
+				 * authenticate the message against. */
+				if (!reconf_key_valid)
+					continue;
+
 				/* RFC 8415 §20.4.3: the replay-detection field must be
 				 * monotonically increasing per (client, server-id) pair.
 				 * Drop any Reconfigure whose replay value does not exceed
@@ -1599,8 +1605,10 @@ static int dhcpv6_handle_reply(enum dhcpv6_msg orig, _o_unused const int rc,
 				if (auth_protocol == AUTH_PROT_RKAP && olen == 28) {
 					struct dhcpv6_auth_reconfigure *rkap = (void*)r->data;
 					if (r->protocol == AUTH_PROT_RKAP && r->algorithm == AUTH_ALG_HMACMD5 &&
-						rkap->reconf_type == RKAP_TYPE_KEY)
+						rkap->reconf_type == RKAP_TYPE_KEY) {
 						memcpy(reconf_key, rkap->key, sizeof(rkap->key));
+						reconf_key_valid = true;
+					}
 				}
 				break;
 
@@ -2220,6 +2228,7 @@ int dhcpv6_promote_server_cand(void)
 	odhcp6c_add_state(STATE_SERVER_ID, cand->duid, cand->duid_len);
 	accept_reconfig = cand->wants_reconfigure;
 	memset(reconf_key, 0, sizeof(reconf_key));
+	reconf_key_valid = false;
 	reconf_replay = 0;
 	reconf_replay_seen = false;
 
